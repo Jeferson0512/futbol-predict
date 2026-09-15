@@ -124,3 +124,14 @@ App React "Pronosticos" (toggle con el panel analitico), 5 vistas:
 - [x] Parametros calibrados solo con temporadas de entrenamiento.
 - [x] Campeon de Liga 1 Peru (RPS 0.1882, el mejor de las 8 ligas).
 - [ ] Extender a otras ligas de altitud (Bolivia, Ecuador, Colombia).
+
+## Fase 12 - Rediseno visual
+
+- [x] Prototipo en Claude Design (escritorio, movil, estados y pantallas futuras) con datos reales.
+- [x] App unica: Inicio, Proximos con ficha lateral, Resultados, Calibracion, Modelos y Panel analitico.
+- [x] Tema oscuro por defecto con claro opcional; responsive con barra inferior en movil.
+- [x] Estados de carga, vacio y error con reintento; vista en la URL (`#seccion/LIGA/partido`).
+- [x] Ficha: Elo previo y xG reciente en partidos futuros; cuotas y xG solo cuando existen.
+- [x] Elo y features reconstruidos hasta la temporada en curso (`serving_end_season`).
+- [ ] Ficha de equipo, tabla de posiciones y estado del sistema (necesitan endpoints nuevos).
+- [ ] Walk-forward de ligas de ano calendario en 2027 (hoy acotado por `end_season` 2526).

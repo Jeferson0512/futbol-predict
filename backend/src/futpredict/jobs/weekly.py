@@ -116,6 +116,11 @@ class WeeklyStepResult:
 class WeeklyPipelineConfig:
     start_season: str = DEFAULT_BIG_FIVE_START_SEASON
     end_season: str = DEFAULT_BIG_FIVE_END_SEASON
+    # Elo y features que se sirven al usuario (la ficha los muestra) llegan hasta
+    # la temporada en curso. `end_season` sigue acotando backtests y
+    # entrenamiento: extenderlo meteria una temporada a medias en metricas y
+    # campeones, y congelaria predicciones inmutables de esa temporada.
+    serving_end_season: str = field(default_factory=current_season_code)
     initial_train_seasons: int = DEFAULT_INITIAL_TRAIN_SEASONS
     future_days: int = 14
     future_limit: int = 200
@@ -484,7 +489,7 @@ def _rebuild_elo(
     elo_matches = load_elo_matches_from_db(
         session,
         start_season=cfg.start_season,
-        end_season=cfg.end_season,
+        end_season=cfg.serving_end_season,
         division_codes=divisions,
     )
     snapshots = build_elo_rating_snapshots(elo_matches)
@@ -502,7 +507,7 @@ def _rebuild_features(
     feature_matches = load_feature_matches_from_db(
         session,
         start_season=cfg.start_season,
-        end_season=cfg.end_season,
+        end_season=cfg.serving_end_season,
         division_codes=divisions,
     )
     # V1 (base) para compatibilidad y V2 (con xG) que consume el ML del semanal y

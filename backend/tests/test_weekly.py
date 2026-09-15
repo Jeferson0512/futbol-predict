@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import types
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
+from futpredict.data.football_data_uk_catalog import (
+    DEFAULT_BIG_FIVE_END_SEASON,
+    current_season_code,
+)
 from futpredict.jobs import weekly
 
 _ALL_STEP_HELPERS = (
@@ -172,3 +177,33 @@ def test_run_weekly_pipeline_continues_when_ingest_fails(monkeypatch: Any) -> No
     assert "_rebuild_elo" in calls
     assert "_freeze_future_predictions" in calls
     assert calls[-1] == "rollback"
+
+
+def test_serving_range_reaches_current_season_without_touching_training_range() -> None:
+    cfg = weekly.WeeklyPipelineConfig()
+    # Elo/features que ve el usuario llegan a la temporada en curso; los backtests no.
+    assert cfg.serving_end_season == current_season_code()
+    assert cfg.end_season == DEFAULT_BIG_FIVE_END_SEASON
+
+
+def test_rebuild_elo_and_features_use_serving_range(monkeypatch: Any) -> None:
+    captured: dict[str, dict[str, Any]] = {}
+
+    def fake_elo_loader(_session: Any, **kwargs: Any) -> list[Any]:
+        captured["elo"] = kwargs
+        return []
+
+    def fake_feature_loader(_session: Any, **kwargs: Any) -> list[Any]:
+        captured["features"] = kwargs
+        return []
+
+    monkeypatch.setattr(weekly, "load_elo_matches_from_db", fake_elo_loader)
+    monkeypatch.setattr(weekly, "load_feature_matches_from_db", fake_feature_loader)
+    cfg = weekly.WeeklyPipelineConfig(end_season="2526", serving_end_season="2627")
+
+    weekly._rebuild_elo(None, cfg, ["E0"], datetime(2026, 9, 14, tzinfo=UTC), dry_run=True)  # type: ignore[arg-type]
+    weekly._rebuild_features(None, cfg, ["E0"], dry_run=True)  # type: ignore[arg-type]
+
+    for loader in ("elo", "features"):
+        assert captured[loader]["start_season"] == cfg.start_season
+        assert captured[loader]["end_season"] == "2627"
