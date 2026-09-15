@@ -26,6 +26,7 @@ import {
   groupByDay,
   historyPath,
   leagueName,
+  modelForLeague,
   rankingsPath,
   recIndex,
   type FixturePredictions,
@@ -48,8 +49,9 @@ export function Proximos(props: {
 }) {
   const { division, isDesktop, matchId, onSelect, nav, picker } = props;
   const fixtures = useJson<FixturePredictions>(FIXTURES_PATH);
-  const history = useJson<History>(historyPath(division, 1));
   const rankings = useJson<Rankings>(rankingsPath(division));
+  const historyModel = rankings.loading ? null : modelForLeague(rankings.data?.rows);
+  const history = useJson<History>(historyModel === null ? null : historyPath(division, historyModel, 1));
   const league = leagueName(division);
 
   const rows = useMemo<Scored[]>(

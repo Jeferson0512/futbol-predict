@@ -88,12 +88,14 @@ export function useJson<T>(path: string | null): Loadable<T> {
   );
 }
 
-export function useJsonAll<T>(paths: readonly string[]): Loadable<T[]> {
-  const urls = paths.map((path) => `${apiBaseUrl}${path}`);
+/** Como `useJson`: `null` espera sin pedir nada (p. ej. hasta conocer las rutas). */
+export function useJsonAll<T>(paths: readonly string[] | null): Loadable<T[]> {
+  const urls = paths === null ? null : paths.map((path) => `${apiBaseUrl}${path}`);
   return useRequest<T[]>(
-    urls.join("\n"),
-    (force) => Promise.all(urls.map((url) => request(url, force))) as Promise<T[]>,
+    urls === null ? null : urls.join("\n"),
+    (force) => Promise.all((urls ?? []).map((url) => request(url, force))) as Promise<T[]>,
     () => {
+      if (urls === null) return null;
       const hits = urls.map((url) => cached<T>(url));
       return hits.every((hit) => hit !== null) ? (hits as T[]) : null;
     },
