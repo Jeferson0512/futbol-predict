@@ -435,6 +435,76 @@ estadio, y no siguen a un club que cambia de sede a mitad de temporada. Fuera de
 las ligas con tabla de altitudes el modelo se omite en vez de duplicar a
 `elo_simple`.
 
+## Elo afinado por liga
+
+`elo_simple` usa los mismos parametros en las 8 ligas (k=20, ventaja local de
+65 y empate fijo de 0.26), pero las ligas no se parecen: la tasa de empate va de
+0.234 en la Premier a 0.312 en Argentina. Medido antes de tocar nada:
+
+- Poner la tasa media de empate de cada liga casi no cambia el RPS (+-0.0002).
+- Lo que si lo cambia es que el empate dependa de lo parejo del partido: los
+  partidos igualados empatan mas que los desiguales.
+
+`elo_tuned` (`models/tuned_elo.py`) reparte el empate asi, con `E_local` el
+score esperado del local (0.5 = partido parejo):
+
+```text
+p_empate = empate_max * (1 - pendiente * |2 * E_local - 1|)
+```
+
+y afina por rejilla k (10-25), la ventaja local base (50-95), `empate_max`
+(0.22-0.36) y `pendiente` (0-1). En Peru la ventaja suma el desnivel, igual que
+`elo_altitude`.
+
+```powershell
+cd E:\Trabajos\Propios\futbol-predict\backend
+.\.venv\Scripts\python.exe -m futpredict.cli tuned-elo-walk-forward-db
+.\.venv\Scripts\python.exe -m futpredict.cli tuned-elo-walk-forward-db --persist
+```
+
+**Medicion honesta.** Cada ventana del walk-forward elige los cuatro parametros
+SOLO con sus temporadas de entrenamiento (la primera no puntua: es rodaje del
+Elo) y predice la temporada siguiente con ellos. RPS fuera de muestra:
+
+```text
+liga   elo_tuned   mejor rival               elo_simple
+PER1   0.1873      elo_altitude 0.1892       0.1992
+BRA1   0.2099      dixon_coles  0.2111 (*)   0.2119
+ARG1   0.2129      dixon_coles  0.2150 (*)   0.2154
+SP1    0.1983      mercado      0.1923       0.1996
+I1     0.1967      mercado      0.1906       0.1972
+D1     0.2049      mercado      0.1977       0.2050
+E0     0.2043      mercado      0.1968       0.2039
+F1     0.2087      mercado      0.2019       0.2083
+```
+
+(*) Dixon-Coles omite a los equipos sin historia, asi que se mide sobre algunos
+partidos menos; el resto de columnas usa exactamente las mismas ventanas.
+
+Es campeon en Peru, Brasil y Argentina, y PER1 pasa a tener el mejor RPS del
+proyecto. En las Big-5 el mercado sigue por delante (~0.006); frente a
+`elo_simple` gana en SP1, I1 y D1 y pierde por poco en E0 y F1.
+
+Lo medido y descartado:
+
+- **Rejilla mas ancha** (k 5-30, ventaja 35-110, empate hasta 0.40), porque
+  algunas ventanas tocaban los bordes: igual o peor fuera de muestra en las 8
+  ligas (PER1 0.1878). Mas opciones solo le dan al afinado mas ruido.
+- **Mezclas** `elo_tuned` + `dixon_coles` y `elo_tuned` + regresion logistica,
+  con el peso elegido en las temporadas evaluadas anteriores: entre -0.0006 y
+  +0.0010 de RPS frente a `elo_tuned` solo, sin patron, y los pesos elegidos
+  quedan en 0.8-1.0 para Elo. No se integraron.
+
+Corre en el job semanal (paso `tuned_elo_walk_forward`) en las 8 ligas y congela
+sus predicciones como el resto. En el API los parametros se afinan con toda la
+historia jugada antes del corte y se recuerdan mientras no entre un resultado
+nuevo.
+
+Los walk-forward que derivan sus temporadas de los datos (goles, altitud y
+`elo_tuned`) cargan hasta la temporada en curso: desde enero de 2027 Peru,
+Brasil y Argentina suman su temporada 2027. Las Big-5 siguen cortadas en
+`end_season`, como el resto de backtests.
+
 ## Reglas del proyecto
 
 - Nunca usar split aleatorio para validar modelos de partidos.

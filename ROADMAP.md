@@ -101,7 +101,7 @@ App React "Pronosticos" (toggle con el panel analitico), 5 vistas:
 - [x] Campeon por liga (no uno global).
 - [x] xG (Understat) integrado al job semanal.
 - [x] Ajuste de parametros por liga: ventaja local por altitud en PER1 (`elo_altitude`).
-- [ ] Ajustar tambien k y la tasa de empate por liga (Argentina empata mucho mas).
+- [x] Ajustar tambien k y la tasa de empate por liga (`elo_tuned`, ver Fase 13).
 
 ## Fase 9 - Cuotas frescas y cobertura
 
@@ -134,4 +134,14 @@ App React "Pronosticos" (toggle con el panel analitico), 5 vistas:
 - [x] Ficha: Elo previo y xG reciente en partidos futuros; cuotas y xG solo cuando existen.
 - [x] Elo y features reconstruidos hasta la temporada en curso (`serving_end_season`).
 - [ ] Ficha de equipo, tabla de posiciones y estado del sistema (necesitan endpoints nuevos).
-- [ ] Walk-forward de ligas de ano calendario en 2027 (hoy acotado por `end_season` 2526).
+- [x] Walk-forward de ligas de ano calendario en 2027 (cargan hasta la temporada en curso).
+
+## Fase 13 - Afinado por liga
+
+- [x] Tasa de empate medida por liga y temporada (0.234 Premier a 0.312 Argentina).
+- [x] `elo_tuned`: k, ventaja local y empate segun lo parejo del partido, afinados por liga.
+- [x] Parametros elegidos solo con temporadas de entrenamiento en cada ventana.
+- [x] Campeon en PER1 (0.1873, mejor RPS del proyecto), BRA1 (0.2099) y ARG1 (0.2129).
+- [x] "Mejor disponible" en Proximos se elige con el ranking de la liga de cada partido.
+- [x] Medido y descartado: rejilla mas ancha y mezclas con Dixon-Coles o regresion logistica.
+- [ ] Explicar en la ficha por que el modelo da ese empate (partido parejo o desigual).

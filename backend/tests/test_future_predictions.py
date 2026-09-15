@@ -10,6 +10,7 @@ from futpredict.domain.matches import MatchResult, result_from_goals
 from futpredict.evaluation import future_predictions
 from futpredict.evaluation.future_predictions import build_fixture_predictions
 from futpredict.models.poisson import DIXON_COLES_MODEL_NAME
+from futpredict.models.tuned_elo import TUNED_ELO_MODEL_NAME
 
 
 def test_build_fixture_predictions_returns_available_models() -> None:
@@ -142,33 +143,100 @@ def test_dixon_coles_is_not_fitted_when_not_requested() -> None:
     assert [prediction.model for prediction in predictions] == ["elo_simple"]
 
 
-def _league_history() -> list[MatchResult]:
-    """Historia sintetica suficiente para ajustar Dixon-Coles (>= 50 partidos)."""
+def test_tuned_elo_appears_with_enough_history() -> None:
+    fixture = Fixture(
+        match_id=99,
+        kickoff_utc=datetime(2026, 8, 30, 14, 0, tzinfo=UTC),
+        season="2627",
+        division="E0",
+        home_team="Alpha",
+        away_team="Beta",
+    )
+
+    predictions = build_fixture_predictions([fixture], _league_history(seasons=4))
+
+    by_model = {prediction.model: prediction for prediction in predictions}
+    assert TUNED_ELO_MODEL_NAME in by_model
+    assert round(sum(by_model[TUNED_ELO_MODEL_NAME].probabilities), 6) == 1
+    assert by_model[TUNED_ELO_MODEL_NAME].algorithm == "elo_tuned"
+
+
+def test_tuned_elo_skipped_without_enough_history() -> None:
+    fixture = Fixture(
+        match_id=99,
+        kickoff_utc=datetime(2026, 8, 30, 14, 0, tzinfo=UTC),
+        season="2627",
+        division="E0",
+        home_team="Alpha",
+        away_team="Beta",
+    )
+
+    # Una sola temporada es todo rodaje: no hay con que afinar.
+    predictions = build_fixture_predictions([fixture], _league_history())
+
+    assert TUNED_ELO_MODEL_NAME not in {prediction.model for prediction in predictions}
+
+
+def test_tuned_elo_params_are_cached_between_requests() -> None:
+    """Afinar es caro y esto corre en cada request: con la misma historia no se repite."""
+    fixture = Fixture(
+        match_id=99,
+        kickoff_utc=datetime(2026, 8, 30, 14, 0, tzinfo=UTC),
+        season="2627",
+        division="E0",
+        home_team="Alpha",
+        away_team="Beta",
+    )
+    history = _league_history(seasons=4)
+
+    with (
+        mock.patch.dict(future_predictions._TUNED_PARAMS_CACHE, clear=True),
+        mock.patch.object(
+            future_predictions,
+            "tune_elo_params",
+            wraps=future_predictions.tune_elo_params,
+        ) as tune,
+    ):
+        for _ in range(2):
+            build_fixture_predictions([fixture], history, model_names=[TUNED_ELO_MODEL_NAME])
+
+    assert tune.call_count == 1
+
+
+def _league_history(seasons: int = 1) -> list[MatchResult]:
+    """Historia sintetica: una temporada alcanza para Dixon-Coles (>= 50 partidos).
+
+    `elo_tuned` necesita varias, porque la primera es rodaje y no puntua. La
+    ultima temporada es siempre la 2025/26.
+    """
     teams = ("Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta")
     rng = np.random.default_rng(20260908)
     strength = {team: (len(teams) - 1 - index) * 0.3 for index, team in enumerate(teams)}
     matches: list[MatchResult] = []
-    day = 0
-    for home in teams:
-        for away in teams:
-            if home == away:
-                continue
-            edge = strength[home] - strength[away]
-            home_goals = int(rng.poisson(max(0.15, 1.4 + 0.45 * edge)))
-            away_goals = int(rng.poisson(max(0.15, 1.1 - 0.45 * edge)))
-            matches.append(
-                MatchResult(
-                    kickoff_utc=datetime(2025, 8, 15, 14, 0, tzinfo=UTC) + timedelta(days=day),
-                    season="2526",
-                    division="E0",
-                    home_team=home,
-                    away_team=away,
-                    home_goals=home_goals,
-                    away_goals=away_goals,
-                    outcome=result_from_goals(home_goals, away_goals),
+    for season_index in range(seasons):
+        start_year = 2026 - seasons + season_index
+        day = 0
+        for home in teams:
+            for away in teams:
+                if home == away:
+                    continue
+                edge = strength[home] - strength[away]
+                home_goals = int(rng.poisson(max(0.15, 1.4 + 0.45 * edge)))
+                away_goals = int(rng.poisson(max(0.15, 1.1 - 0.45 * edge)))
+                matches.append(
+                    MatchResult(
+                        kickoff_utc=datetime(start_year, 8, 15, 14, 0, tzinfo=UTC)
+                        + timedelta(days=day),
+                        season=f"{start_year % 100:02d}{(start_year + 1) % 100:02d}",
+                        division="E0",
+                        home_team=home,
+                        away_team=away,
+                        home_goals=home_goals,
+                        away_goals=away_goals,
+                        outcome=result_from_goals(home_goals, away_goals),
+                    )
                 )
-            )
-            day += 1
+                day += 1
     return matches
 
 

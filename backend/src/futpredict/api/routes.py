@@ -432,14 +432,18 @@ def fixture_predictions(
                 cutoff_utc=generated_at,
                 division_codes=division_codes,
             )
-            # El ranking se limita a las ligas pedidas: "mejor disponible"
-            # debe significar mejor EN ESA LIGA. Con el ranking global, los
-            # Big-5 (que tienen mercado) decidian por Peru, Brasil y Argentina.
-            rankings = model_ranking_rows(
-                session,
-                min_matches=100,
-                division_codes=division_codes,
-            )
+            # Un ranking POR LIGA del partido: "mejor disponible" debe
+            # significar mejor EN ESA LIGA. Con un ranking comun, los Big-5 (que
+            # tienen mercado) o un modelo de una sola liga (elo_altitude en
+            # Peru) decidian por las demas, aunque no se pidiera filtro.
+            rankings_by_division = {
+                division: model_ranking_rows(
+                    session,
+                    min_matches=100,
+                    division_codes=[division],
+                )
+                for division in sorted({fixture.division for fixture in fixtures})
+            }
     except SQLAlchemyError as exc:
         raise HTTPException(
             status_code=503,
@@ -453,14 +457,17 @@ def fixture_predictions(
         training_matches,
         model_names=model_names,
     )
-    ranking_by_model = {str(row["model"]): row for row in rankings}
+    ranking_by_division = {
+        division: {str(row["model"]): row for row in rankings}
+        for division, rankings in rankings_by_division.items()
+    }
     grouped_predictions = _group_fixture_predictions(predictions)
     rows = [
         FixturePredictionRowResponse(
             fixture=_fixture_response(fixture),
             predictions=_fixture_prediction_responses(
                 grouped_predictions.get(_fixture_key(fixture), []),
-                ranking_by_model=ranking_by_model,
+                ranking_by_model=ranking_by_division.get(fixture.division, {}),
                 model_mode=model,
             ),
         )

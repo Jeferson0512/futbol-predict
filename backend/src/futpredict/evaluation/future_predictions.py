@@ -23,15 +23,28 @@ from futpredict.models.poisson import (
     DixonColesMatchModel,
     goal_samples_from_matches,
 )
+from futpredict.models.tuned_elo import (
+    TUNED_ELO_MODEL_NAME,
+    TunedEloModel,
+    TunedEloParams,
+    tune_elo_params,
+)
 
 SUPPORTED_FUTURE_MODELS = (
     "market_avg_odds",
     ALTITUDE_ELO_MODEL_NAME,
+    TUNED_ELO_MODEL_NAME,
     DIXON_COLES_MODEL_NAME,
     "elo_simple",
     "historical_frequency",
     "always_home",
 )
+
+# Afinar `elo_tuned` recorre la historia de la liga una vez por candidato y este
+# codigo corre en cada request del API. Los parametros solo cambian cuando entra
+# un resultado nuevo, asi que se recuerdan por (liga, partidos, ultimo kickoff).
+_TUNED_PARAMS_CACHE: dict[tuple[str, int, datetime], TunedEloParams | None] = {}
+_TUNED_PARAMS_CACHE_LIMIT = 64
 
 
 @dataclass(frozen=True)
@@ -56,6 +69,7 @@ class _PredictionState:
     # `None` marca una division con datos insuficientes, para no reintentar.
     goal_models: dict[str, DixonColesMatchModel | None]
     altitude_models: dict[str, AltitudeEloModel | None]
+    tuned_models: dict[str, TunedEloModel | None]
 
 
 def build_fixture_predictions(
@@ -151,6 +165,7 @@ def _build_prediction_state(
         matches_by_division=matches_by_division,
         goal_models={},
         altitude_models={},
+        tuned_models={},
     )
 
 
@@ -167,6 +182,34 @@ def _altitude_model_for_division(
     model = AltitudeEloModel().fit(state.matches_by_division.get(division, []))
     state.altitude_models[division] = model
     return model
+
+
+def _tuned_model_for_division(
+    state: _PredictionState,
+    division: str,
+) -> TunedEloModel | None:
+    """Elo afinado con toda la historia jugada de la liga antes del corte.
+
+    Sin historia suficiente para afinar se omite: seria una copia de `elo_simple`.
+    """
+    if division in state.tuned_models:
+        return state.tuned_models[division]
+    matches = state.matches_by_division.get(division, [])
+    params = _tuned_params(division, matches)
+    model = TunedEloModel(params).fit(matches) if params is not None else None
+    state.tuned_models[division] = model
+    return model
+
+
+def _tuned_params(division: str, matches: list[MatchResult]) -> TunedEloParams | None:
+    if not matches:
+        return None
+    key = (division, len(matches), matches[-1].kickoff_utc)
+    if key not in _TUNED_PARAMS_CACHE:
+        if len(_TUNED_PARAMS_CACHE) >= _TUNED_PARAMS_CACHE_LIMIT:
+            _TUNED_PARAMS_CACHE.clear()
+        _TUNED_PARAMS_CACHE[key] = tune_elo_params(matches)
+    return _TUNED_PARAMS_CACHE[key]
 
 
 def _goal_model_for_division(
@@ -204,6 +247,11 @@ def _probabilities_for_model(
         if altitude_model is None:
             return None
         return altitude_model.predict_proba(_fixture_as_market_match(fixture))
+    if model_name == TUNED_ELO_MODEL_NAME:
+        tuned_model = _tuned_model_for_division(state, fixture.division)
+        if tuned_model is None:
+            return None
+        return tuned_model.predict_proba(_fixture_as_market_match(fixture))
     if model_name == DIXON_COLES_MODEL_NAME:
         model = _goal_model_for_division(state, fixture.division)
         if model is None:

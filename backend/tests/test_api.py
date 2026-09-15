@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -341,20 +342,20 @@ def test_fixture_predictions_endpoint(monkeypatch: Any) -> None:
     assert payload["rows"][0]["predictions"][0]["is_recommended"] is True
 
 
-def test_fixture_predictions_ranking_is_scoped_to_requested_leagues(monkeypatch: Any) -> None:
-    """`best_available` debe elegir el mejor modelo DE LA LIGA pedida.
+def test_fixture_predictions_ranking_is_scoped_to_the_fixture_league(monkeypatch: Any) -> None:
+    """`best_available` debe elegir el mejor modelo DE LA LIGA del partido.
 
     Con el ranking global, los Big-5 (unicos con cuotas) decidian tambien por
     Peru, Brasil y Argentina, y tapaban al campeon real de esas ligas.
     """
-    recibido: dict[str, object] = {}
+    recibido: list[list[str] | None] = []
 
     def fake_rankings(
         session: Any,
         min_matches: int,
         division_codes: list[str] | None,
     ) -> list[dict[str, object]]:
-        recibido["division_codes"] = division_codes
+        recibido.append(division_codes)
         return [_ranking_row()]
 
     monkeypatch.setattr(
@@ -368,10 +369,59 @@ def test_fixture_predictions_ranking_is_scoped_to_requested_leagues(monkeypatch:
     monkeypatch.setattr("futpredict.api.routes.model_ranking_rows", fake_rankings)
 
     client = TestClient(create_app())
-    response = client.get("/fixtures/predictions?days=7&divisions=PER1")
+    response = client.get("/fixtures/predictions?days=7")
 
     assert response.status_code == 200
-    assert recibido["division_codes"] == ["PER1"]
+    # Aun sin filtro en la URL, el ranking se pide para la liga del partido.
+    assert recibido == [["E0"]]
+
+
+def test_best_available_uses_each_fixture_league_ranking(monkeypatch: Any) -> None:
+    """Sin filtro de ligas, cada partido se recomienda con el ranking de SU liga.
+
+    Con un ranking comun, un modelo que solo compite en una liga (elo_altitude
+    en Peru) o el mercado de los Big-5 quedaban primeros para todas.
+    """
+    peru = replace(
+        _sample_fixture(),
+        match_id=11,
+        division="PER1",
+        home_team="Alianza Lima",
+        away_team="Universitario",
+        avg_home_odds=None,
+        avg_draw_odds=None,
+        avg_away_odds=None,
+        odds_source=None,
+    )
+    rankings = {
+        "E0": [{**_ranking_row(), "model": "elo_simple"}],
+        "PER1": [{**_ranking_row(), "model": "historical_frequency"}],
+    }
+
+    def fake_rankings(
+        session: Any,
+        min_matches: int,
+        division_codes: list[str],
+    ) -> list[dict[str, object]]:
+        return rankings[division_codes[0]]
+
+    monkeypatch.setattr(
+        "futpredict.api.routes.load_upcoming_fixtures_from_db",
+        lambda session, start_at, end_at, division_codes, limit: [_sample_fixture(), peru],
+    )
+    monkeypatch.setattr(
+        "futpredict.api.routes.load_finished_match_results_before_from_db",
+        lambda session, cutoff_utc, division_codes: _sample_matches(),
+    )
+    monkeypatch.setattr("futpredict.api.routes.model_ranking_rows", fake_rankings)
+
+    client = TestClient(create_app())
+    payload = client.get("/fixtures/predictions?days=7&model=best_available").json()
+
+    recommended = {
+        row["fixture"]["division"]: row["predictions"][0]["model"] for row in payload["rows"]
+    }
+    assert recommended == {"E0": "elo_simple", "PER1": "historical_frequency"}
 
 
 def _sample_matches() -> list[MatchResult]:

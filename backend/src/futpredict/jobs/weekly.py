@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -24,6 +24,7 @@ from futpredict.data.football_data_uk_catalog import (
     DEFAULT_BIG_FIVE_START_SEASON,
     big_five_division_codes,
     current_season_code,
+    season_range,
 )
 from futpredict.domain.matches import MatchResult
 from futpredict.evaluation.altitude_walk_forward import (
@@ -49,6 +50,8 @@ from futpredict.evaluation.ml_walk_forward import (
     ml_models_for_keys,
     run_configured_ml_walk_forward,
 )
+from futpredict.evaluation.sequential_walk_forward import SequentialWindow
+from futpredict.evaluation.tuned_elo_walk_forward import tuned_elo_walk_forward_windows
 from futpredict.evaluation.walk_forward import (
     DEFAULT_INITIAL_TRAIN_SEASONS,
     WalkForwardMetric,
@@ -157,6 +160,12 @@ class WeeklyPipelineConfig:
         default_factory=lambda: (*big_five_division_codes(), PERU_DIVISION, "BRA1", "ARG1")
     )
 
+    def train_seasons_for(self, division: str) -> int:
+        """Temporadas iniciales de entrenamiento segun el tipo de liga."""
+        if division in self.divisions:
+            return self.initial_train_seasons
+        return self.calendar_initial_train_seasons
+
 
 class WeeklyPipelineError(RuntimeError):
     def __init__(self, step: str, cause: Exception) -> None:
@@ -194,6 +203,7 @@ def plan_weekly_steps(
             "walk_forward_metrics",
             "goals_walk_forward",
             "altitude_walk_forward",
+            "tuned_elo_walk_forward",
             "freeze_walk_forward_predictions",
         ]
     steps.append("evaluate_predictions")
@@ -298,6 +308,10 @@ def run_weekly_pipeline(
         step(
             "altitude_walk_forward",
             lambda: _altitude_walk_forward(session, cfg, serving, dry_run),
+        )
+        step(
+            "tuned_elo_walk_forward",
+            lambda: _tuned_elo_walk_forward(session, cfg, serving, dry_run),
         )
         step(
             "freeze_walk_forward_predictions",
@@ -587,26 +601,14 @@ def _goals_walk_forward(
     los datos, asi las de ano calendario (Peru, Brasil, Argentina) funcionan sin
     caso especial.
     """
-    matches = load_match_results_from_db(
-        session,
-        start_season=cfg.start_season,
-        end_season=cfg.end_season,
-        division_codes=divisions,
-    )
-    by_division: dict[str, list[MatchResult]] = {}
-    for match in matches:
-        by_division.setdefault(match.division, []).append(match)
+    by_division = _league_walk_forward_matches(session, cfg, divisions)
 
     metrics: list[WalkForwardMetric] = []
     predictions: list[WalkForwardPrediction] = []
     skipped: list[str] = []
     for division, division_matches in sorted(by_division.items()):
         seasons = sorted({match.season for match in division_matches})
-        train_seasons = (
-            cfg.initial_train_seasons
-            if division in set(cfg.divisions)
-            else cfg.calendar_initial_train_seasons
-        )
+        train_seasons = cfg.train_seasons_for(division)
         if len(seasons) <= train_seasons:
             skipped.append(division)
             continue
@@ -661,25 +663,13 @@ def _altitude_walk_forward(
     if not targets:
         return "divisions=0 (ninguna liga con tabla de altitudes)"
 
-    matches = load_match_results_from_db(
-        session,
-        start_season=cfg.start_season,
-        end_season=cfg.end_season,
-        division_codes=targets,
-    )
-    by_division: dict[str, list[MatchResult]] = {}
-    for match in matches:
-        by_division.setdefault(match.division, []).append(match)
+    by_division = _league_walk_forward_matches(session, cfg, targets)
 
     metrics: list[WalkForwardMetric] = []
     predictions: list[WalkForwardPrediction] = []
     for division, division_matches in sorted(by_division.items()):
         seasons = sorted({match.season for match in division_matches})
-        train_seasons = (
-            cfg.initial_train_seasons
-            if division in set(cfg.divisions)
-            else cfg.calendar_initial_train_seasons
-        )
+        train_seasons = cfg.train_seasons_for(division)
         if len(seasons) <= train_seasons:
             continue
         metrics.extend(
@@ -712,6 +702,91 @@ def _altitude_walk_forward(
         f"{detail} model_versions={summary.model_versions} metrics={summary.metrics} "
         f"frozen={frozen.inserted_predictions}"
     )
+
+
+def _tuned_elo_walk_forward(
+    session: Session,
+    cfg: WeeklyPipelineConfig,
+    divisions: list[str],
+    dry_run: bool,
+) -> str:
+    """Elo con k, ventaja local y empate afinados por liga, en las ligas servidas.
+
+    Cada ventana afina solo con sus temporadas de entrenamiento. Las ventanas se
+    construyen una vez y de ellas salen metricas y predicciones: afinar es lo
+    caro del paso.
+    """
+    by_division = _league_walk_forward_matches(session, cfg, divisions)
+
+    windows: list[SequentialWindow] = []
+    for division, division_matches in sorted(by_division.items()):
+        seasons = sorted({match.season for match in division_matches})
+        train_seasons = cfg.train_seasons_for(division)
+        if len(seasons) <= train_seasons:
+            continue
+        windows.extend(
+            tuned_elo_walk_forward_windows(
+                division_matches,
+                start_season=seasons[0],
+                end_season=seasons[-1],
+                initial_train_seasons=train_seasons,
+                seasons=seasons,
+            )
+        )
+
+    metrics = [metric for window in windows for metric in window.metrics()]
+    predictions = [prediction for window in windows for prediction in window.predictions()]
+    detail = f"divisions={len({window.division for window in windows})} windows={len(windows)}"
+    if not metrics:
+        return f"{detail} (sin ventanas evaluables)"
+    if dry_run:
+        return f"{detail} predictions={len(predictions)}"
+    summary = upsert_walk_forward_metrics(session, metrics)
+    frozen = freeze_walk_forward_predictions(session, predictions)
+    return (
+        f"{detail} model_versions={summary.model_versions} metrics={summary.metrics} "
+        f"frozen={frozen.inserted_predictions}"
+    )
+
+
+def walk_forward_matches_by_division(
+    matches: Sequence[MatchResult],
+    cfg: WeeklyPipelineConfig,
+) -> dict[str, list[MatchResult]]:
+    """Agrupa por division dejando las Big-5 dentro del rango de entrenamiento.
+
+    Las ligas de ano calendario llegan hasta la temporada en curso; las Big-5 se
+    cortan en `end_season`, igual que el resto de backtests, para que su
+    temporada a medias no entre en metricas ni campeones.
+    """
+    big_five = set(cfg.divisions)
+    training_seasons = set(season_range(cfg.start_season, cfg.end_season))
+    by_division: dict[str, list[MatchResult]] = {}
+    for match in matches:
+        if match.division in big_five and match.season not in training_seasons:
+            continue
+        by_division.setdefault(match.division, []).append(match)
+    return by_division
+
+
+def _league_walk_forward_matches(
+    session: Session,
+    cfg: WeeklyPipelineConfig,
+    divisions: list[str],
+) -> dict[str, list[MatchResult]]:
+    """Partidos para los walk-forward que derivan sus temporadas de los datos.
+
+    Se carga hasta `serving_end_season`: con `end_season` (2526) el filtro de
+    temporadas corta en `year_end <= 2026`, y desde enero de 2027 dejaria fuera
+    la temporada 2027 de Peru, Brasil y Argentina.
+    """
+    matches = load_match_results_from_db(
+        session,
+        start_season=cfg.start_season,
+        end_season=cfg.serving_end_season,
+        division_codes=divisions,
+    )
+    return walk_forward_matches_by_division(matches, cfg)
 
 
 def _freeze_walk_forward_predictions(

@@ -45,12 +45,17 @@ class AltitudeEloConfig:
     initial_rating: float = DEFAULT_INITIAL_RATING
 
 
+def altitude_bonus(gap_m: int | None, config: AltitudeEloConfig) -> float:
+    """Puntos Elo que el desnivel suma a la ventaja local base."""
+    if gap_m is None:
+        return 0.0
+    gap_km = min(abs(gap_m) / 1000.0, config.max_gap_km)
+    return config.advantage_per_km * gap_km
+
+
 def home_advantage_for_gap(gap_m: int | None, config: AltitudeEloConfig) -> float:
     """Ventaja local en puntos Elo para un desnivel dado."""
-    if gap_m is None:
-        return config.base_home_advantage
-    gap_km = min(abs(gap_m) / 1000.0, config.max_gap_km)
-    return config.base_home_advantage + config.advantage_per_km * gap_km
+    return config.base_home_advantage + altitude_bonus(gap_m, config)
 
 
 class AltitudeEloModel:
@@ -69,14 +74,18 @@ class AltitudeEloModel:
     def rating(self, division: str, team: str) -> float:
         return self._ratings.get((division, team), self.config.initial_rating)
 
-    def predict_proba(self, match: MatchResult) -> tuple[float, float, float]:
+    def home_expected(self, match: MatchResult) -> float:
+        """Score esperado del local (0 a 1), con la ventaja segun el desnivel."""
         gap = altitude_gap_m(match.home_team, match.away_team, match.division)
         advantage = home_advantage_for_gap(gap, self.config)
-        home_expected = expected_home_score(
+        return expected_home_score(
             self.rating(match.division, match.home_team),
             self.rating(match.division, match.away_team),
             advantage,
         )
+
+    def predict_proba(self, match: MatchResult) -> tuple[float, float, float]:
+        home_expected = self.home_expected(match)
         decisive = 1.0 - DRAW_PROBABILITY
         return (
             home_expected * decisive,

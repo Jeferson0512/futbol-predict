@@ -26,6 +26,7 @@ ALGORITHM_BY_MODEL: dict[str, str] = {
     "logistic_calibrated": "logistic_isotonic",
     "dixon_coles": "dixon_coles",
     "elo_altitude": "elo_altitude",
+    "elo_tuned": "elo_tuned",
 }
 
 

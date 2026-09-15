@@ -74,6 +74,8 @@ from futpredict.evaluation.mlflow_tracking import (
     MlflowSyncSummary,
     sync_model_versions_to_mlflow,
 )
+from futpredict.evaluation.sequential_walk_forward import SequentialWindow
+from futpredict.evaluation.tuned_elo_walk_forward import tuned_elo_walk_forward_windows
 from futpredict.evaluation.walk_forward import (
     DEFAULT_INITIAL_TRAIN_SEASONS,
     WalkForwardMetric,
@@ -139,6 +141,7 @@ from futpredict.jobs.weekly import (
     WeeklyStepResult,
     daily_pipeline_config,
     run_weekly_pipeline,
+    walk_forward_matches_by_division,
 )
 from futpredict.models.altitude_elo import AltitudeEloConfig
 from futpredict.models.club_elo import (
@@ -156,6 +159,7 @@ from futpredict.models.persisted_elo import (
     upsert_elo_rating_snapshots,
 )
 from futpredict.models.tabular import FEATURE_KEYS, FEATURE_KEYS_V2
+from futpredict.models.tuned_elo import TunedEloModel
 
 app = typer.Typer(help="Herramientas locales del proyecto Futbol Predict.")
 
@@ -1773,6 +1777,92 @@ def altitude_walk_forward_db(
         return
     _persist_walk_forward_metrics(metrics)
     _persist_walk_forward_predictions(predictions)
+    _echo_prediction_evaluation_summary(_evaluate_predictions(commit=True))
+
+
+@app.command("tuned-elo-walk-forward-db")
+def tuned_elo_walk_forward_db(
+    divisions: str = typer.Option(
+        "E0,SP1,I1,D1,F1,PER1,BRA1,ARG1",
+        help="Divisiones a evaluar, separadas por coma.",
+    ),
+    persist: bool = typer.Option(False, help="Guardar metricas y predicciones en PostgreSQL."),
+) -> None:
+    """Elo con k, ventaja local y empate afinados por liga.
+
+    Cada ventana afina los parametros solo con sus temporadas de entrenamiento.
+    Imprime, por liga, la comparacion contra los baselines (y `elo_altitude`
+    donde hay altitudes) sobre las mismas ventanas y los parametros elegidos.
+    Usa el mismo rango que el job semanal: Big-5 hasta `end_season` y las ligas
+    de ano calendario hasta la temporada en curso.
+    """
+    division_codes = [code.strip().upper() for code in divisions.split(",") if code.strip()]
+    cfg = WeeklyPipelineConfig()
+    matches = _load_db_match_results(
+        start_season=cfg.start_season,
+        end_season=cfg.serving_end_season,
+        divisions=division_codes,
+    )
+    by_division = walk_forward_matches_by_division(matches, cfg)
+    if not by_division:
+        typer.echo(f"No hay partidos para {', '.join(division_codes)}.", err=True)
+        raise typer.Exit(1)
+
+    windows: list[SequentialWindow] = []
+    for division, division_matches in sorted(by_division.items()):
+        seasons = sorted({match.season for match in division_matches})
+        train_seasons = cfg.train_seasons_for(division)
+        if len(seasons) <= train_seasons:
+            typer.echo(f"{division}: solo {len(seasons)} temporadas, se omite.", err=True)
+            continue
+        division_windows = tuned_elo_walk_forward_windows(
+            division_matches,
+            start_season=seasons[0],
+            end_season=seasons[-1],
+            initial_train_seasons=train_seasons,
+            seasons=seasons,
+        )
+        windows += division_windows
+        references = run_expanding_walk_forward(
+            division_matches,
+            start_season=seasons[0],
+            end_season=seasons[-1],
+            initial_train_seasons=train_seasons,
+            seasons=seasons,
+        )
+        if division_has_altitude(division):
+            references += run_altitude_elo_walk_forward(
+                division_matches,
+                start_season=seasons[0],
+                end_season=seasons[-1],
+                initial_train_seasons=train_seasons,
+                seasons=seasons,
+            )
+
+        typer.echo(f"\n== {division} ==")
+        for window in division_windows:
+            if isinstance(window.model, TunedEloModel):
+                params = window.model.params
+                typer.echo(
+                    f"eval {window.evaluation_season}: k={params.k:g} "
+                    f"ventaja={params.home_advantage:g} empate_max={params.draw_max:.2f} "
+                    f"pendiente={params.draw_slope:.2f}"
+                )
+        evaluated = {window.evaluation_season for window in division_windows}
+        comparable = [metric for metric in references if metric.evaluation_season in evaluated]
+        tuned_metrics = [metric for window in division_windows for metric in window.metrics()]
+        _echo_metric_csv(summarize_walk_forward_metrics([*comparable, *tuned_metrics]))
+
+    if not windows:
+        typer.echo("Sin ventanas evaluables.", err=True)
+        raise typer.Exit(1)
+    if not persist:
+        typer.echo("\nSin --persist: no se escribio nada en PostgreSQL.")
+        return
+    _persist_walk_forward_metrics([metric for window in windows for metric in window.metrics()])
+    _persist_walk_forward_predictions(
+        [prediction for window in windows for prediction in window.predictions()]
+    )
     _echo_prediction_evaluation_summary(_evaluate_predictions(commit=True))
 
 
