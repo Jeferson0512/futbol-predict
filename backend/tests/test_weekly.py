@@ -10,6 +10,7 @@ from futpredict.data.football_data_uk_catalog import (
     DEFAULT_BIG_FIVE_END_SEASON,
     current_season_code,
 )
+from futpredict.domain.matches import MatchResult
 from futpredict.jobs import weekly
 
 _ALL_STEP_HELPERS = (
@@ -21,6 +22,7 @@ _ALL_STEP_HELPERS = (
     "_walk_forward_metrics",
     "_goals_walk_forward",
     "_altitude_walk_forward",
+    "_tuned_elo_walk_forward",
     "_freeze_walk_forward_predictions",
     "_evaluate_predictions",
     "_build_calibration_bins",
@@ -40,6 +42,7 @@ def test_plan_weekly_steps_order_with_ingest_and_future() -> None:
         "walk_forward_metrics",
         "goals_walk_forward",
         "altitude_walk_forward",
+        "tuned_elo_walk_forward",
         "freeze_walk_forward_predictions",
         "evaluate_predictions",
         "build_calibration_bins",
@@ -207,3 +210,60 @@ def test_rebuild_elo_and_features_use_serving_range(monkeypatch: Any) -> None:
     for loader in ("elo", "features"):
         assert captured[loader]["start_season"] == cfg.start_season
         assert captured[loader]["end_season"] == "2627"
+
+
+def _result(division: str, season: str) -> MatchResult:
+    return MatchResult(
+        kickoff_utc=datetime(2026, 9, 14, tzinfo=UTC),
+        season=season,
+        division=division,
+        home_team="Local",
+        away_team="Visita",
+        home_goals=1,
+        away_goals=0,
+        outcome="H",
+    )
+
+
+def test_calendar_leagues_reach_2027_but_big_five_stay_in_training_range() -> None:
+    """En enero de 2027 Peru, Brasil y Argentina deben sumar su temporada 2027."""
+    cfg = weekly.WeeklyPipelineConfig(end_season="2526", serving_end_season="2627")
+    matches = [
+        _result("E0", "2526"),
+        _result("E0", "2627"),
+        _result("PER1", "2026"),
+        _result("PER1", "2027"),
+    ]
+
+    by_division = weekly.walk_forward_matches_by_division(matches, cfg)
+
+    # La temporada europea a medias no entra en metricas ni campeones.
+    assert [match.season for match in by_division["E0"]] == ["2526"]
+    assert [match.season for match in by_division["PER1"]] == ["2026", "2027"]
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["_goals_walk_forward", "_altitude_walk_forward", "_tuned_elo_walk_forward"],
+)
+def test_league_walk_forwards_load_until_current_season(monkeypatch: Any, step: str) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_loader(_session: Any, **kwargs: Any) -> list[MatchResult]:
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(weekly, "load_match_results_from_db", fake_loader)
+    cfg = weekly.WeeklyPipelineConfig(end_season="2526", serving_end_season="2627")
+
+    detail = getattr(weekly, step)(None, cfg, ["PER1", "BRA1"], dry_run=True)
+
+    assert captured["end_season"] == "2627"
+    assert "sin ventanas evaluables" in detail
+
+
+def test_train_seasons_depend_on_the_kind_of_league() -> None:
+    cfg = weekly.WeeklyPipelineConfig(initial_train_seasons=3, calendar_initial_train_seasons=2)
+
+    assert cfg.train_seasons_for("E0") == 3
+    assert cfg.train_seasons_for("PER1") == 2

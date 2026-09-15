@@ -27,6 +27,7 @@ import {
   headline,
   historyPath,
   leagueName,
+  modelForLeague,
   rankingsPath,
   recIndex,
   type FixturePredictions,
@@ -36,7 +37,6 @@ import {
   type Rankings,
 } from "../lib/football";
 
-const HISTORY_PATHS = LEAGUES.map((league) => historyPath(league.code, 80));
 const RANKING_PATHS = LEAGUES.map((league) => rankingsPath(league.code));
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -45,8 +45,17 @@ type Pick = { row: FixtureRow; probs: Probs; id: number; top: number; at: number
 
 export function Inicio({ nav, isDesktop }: { nav: Nav; isDesktop: boolean }) {
   const fixtures = useJson<FixturePredictions>(FIXTURES_PATH);
-  const histories = useJsonAll<History>(HISTORY_PATHS);
   const rankings = useJsonAll<Rankings>(RANKING_PATHS);
+  // El historial de cada liga es el de su modelo fresco, que sale de su ranking:
+  // así el acierto de la portada coincide con el de Resultados.
+  const historyPaths = useMemo(
+    () =>
+      rankings.loading
+        ? null
+        : LEAGUES.map((league, i) => historyPath(league.code, modelForLeague(rankings.data?.[i]?.rows), 80)),
+    [rankings.loading, rankings.data],
+  );
+  const histories = useJsonAll<History>(historyPaths);
 
   // El destacado sale de la semana que viene; si no hay partidos en 7 días,
   // de todo lo próximo. Orden: más confianza primero y, a igual confianza, el más cercano.
@@ -164,7 +173,7 @@ export function Inicio({ nav, isDesktop }: { nav: Nav; isDesktop: boolean }) {
         )}
       </div>
       {recent.total > 0 && <Meter value={(recent.hits / recent.total) * 100} />}
-      {histories.loading && <SkeletonList rows={6} height={48} />}
+      {(rankings.loading || histories.loading) && <SkeletonList rows={6} height={48} />}
       {histories.error && <ErrorState error={histories.error} onRetry={histories.reload} compact />}
       {recent.rows.map(({ row, league }) => (
         <div key={row.match_id} className="list-row recent-row">

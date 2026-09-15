@@ -13,15 +13,22 @@ import {
   historyProbs,
   leagueName,
   modelForLeague,
+  rankingsPath,
   recIndex,
   type History,
   type HistoryRow,
+  type Rankings,
 } from "../lib/football";
 
 const OUTCOME_INDEX: Record<string, number> = { H: 0, D: 1, A: 2 };
 
 export function Resultados({ division, isDesktop, picker }: { division: string; isDesktop: boolean; picker?: ReactNode }) {
-  const history = useJson<History>(historyPath(division, 120));
+  // El modelo sale del ranking de la liga. Si el ranking falla se usa el de
+  // siempre en vez de dejar la pantalla vacía.
+  const rankings = useJson<Rankings>(rankingsPath(division));
+  const model = rankings.loading ? null : modelForLeague(rankings.data?.rows);
+  const history = useJson<History>(model === null ? null : historyPath(division, model, 120));
+  const loading = rankings.loading || history.loading;
   const league = leagueName(division);
   const rows = history.data?.rows ?? [];
   const played = rows.filter((row) => row.hit !== null);
@@ -48,7 +55,7 @@ export function Resultados({ division, isDesktop, picker }: { division: string; 
         title="Historial y resultados"
         lede={
           <>
-            Cada pronóstico pasado en {league} con el modelo <span className="m ink">{modelForLeague(division)}</span>, y si acertó
+            Cada pronóstico pasado en {league} con el modelo <span className="m ink">{model ?? "…"}</span>, y si acertó
             o falló.
           </>
         }
@@ -69,7 +76,7 @@ export function Resultados({ division, isDesktop, picker }: { division: string; 
         </div>
       )}
       {!isDesktop && side}
-      {history.loading && <SkeletonList rows={6} height={58} />}
+      {loading && <SkeletonList rows={6} height={58} />}
       {history.error && <ErrorState error={history.error} onRetry={history.reload} />}
       {history.data && played.length === 0 && pending.length === 0 && (
         <EmptyState

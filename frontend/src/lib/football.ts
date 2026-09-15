@@ -26,24 +26,21 @@ export const LEAGUES: ReadonlyArray<{ code: string; name: string }> = [
 
 export const leagueName = (division: string): string => LEAGUES.find((l) => l.code === division)?.name ?? division;
 
-// Modelo para Resultados/Historial.
+// Modelo para Resultados/Historial: el de menor RPS de la liga entre los que
+// siguen pronosticando la temporada en curso. Es la misma regla con la que el
+// API recomienda en Próximos cuando el partido no tiene cuotas, así las dos
+// pantallas muestran el mismo modelo aunque el ranking cambie de una semana a
+// otra (en la Bundesliga `elo_tuned` y `elo_simple` están a 0,00004).
 //
-// Por defecto `elo_simple`: es el modelo fresco en TODA liga (no necesita
-// cuotas), así que muestra la temporada en curso. El campeón `market_avg_odds`
-// se queda viejo en la temporada actual mientras no haya cuotas frescas.
-//
-// En las ligas sudamericanas el campeón no es Elo y también está fresco (no
-// necesita cuotas), así que cada una usa el suyo:
-//   PER1 → elo_altitude (0,188): Elo con la ventaja local ajustada por el
-//          desnivel entre sedes. Es el mejor RPS de las 8 ligas.
-//   BRA1 → dixon_coles (0,211 vs 0,212 de Elo)
-//   ARG1 → dixon_coles (0,215 vs 0,216 de Elo)
-const LEAGUE_MODEL: Record<string, string> = {
-  PER1: "elo_altitude",
-  BRA1: "dixon_coles",
-  ARG1: "dixon_coles",
-};
-export const modelForLeague = (division: string): string => LEAGUE_MODEL[division] ?? "elo_simple";
+// Quedan fuera `market_avg_odds`, que se queda viejo sin cuotas frescas, y los
+// modelos ML y `club_elo`, que solo tienen backtest y no pronostican partidos
+// nuevos.
+const FRESH_MODELS: ReadonlySet<string> = new Set(["elo_tuned", "elo_altitude", "dixon_coles", "elo_simple"]);
+const DEFAULT_HISTORY_MODEL = "elo_simple";
+
+export function modelForLeague(rankings: readonly RankingRow[] | undefined): string {
+  return rankings?.find((row) => FRESH_MODELS.has(row.model))?.model ?? DEFAULT_HISTORY_MODEL;
+}
 
 // Calibración usa el modelo de mercado: es el que tiene más ligas y temporadas evaluadas.
 export const CALIBRATION_MODEL = "market_avg_odds";
@@ -52,8 +49,8 @@ export const CALIBRATION_MODEL = "market_avg_odds";
 export const XG_DIVISIONS: ReadonlySet<string> = new Set(["E0", "SP1", "I1", "D1", "F1"]);
 
 export const FIXTURES_PATH = "/fixtures/predictions?days=60&limit=400&model=best_available";
-export const historyPath = (division: string, limit: number) =>
-  `/predictions/history?model=${modelForLeague(division)}&divisions=${division}&limit=${limit}`;
+export const historyPath = (division: string, model: string, limit: number) =>
+  `/predictions/history?model=${model}&divisions=${division}&limit=${limit}`;
 export const rankingsPath = (division: string) => `/models/rankings?min_matches=50&divisions=${division}`;
 
 export const OUTCOMES = ["Local", "Empate", "Visita"] as const;
